@@ -30,7 +30,7 @@ Browse and read your [Obsidian](https://obsidian.md) vaults from the Orca sideba
 ## Requirements
 
 - Orca 1.4.246 or later
-- Tested on Windows.
+- Windows or macOS.
 - Obsidian is optional. The plugin shows whether Obsidian is installed, but it does not need Obsidian to read notes.
 
 ## Permissions
@@ -41,7 +41,7 @@ What the worker does:
 
 - **Reads** the vault folders you add, and the `.md` notes inside them (up to 1 MB per note).
 - **Creates** a folder or an empty `.md` note only when you choose *New folder* or *New note* and confirm the name.
-- **Checks** whether Obsidian is installed, by looking for `Obsidian.exe` in its default install folder.
+- **Checks** whether Obsidian is installed, by looking for `Obsidian.exe` (Windows) or `Obsidian.app` (macOS) in its default install folder.
 - **Stores** the vault list and the language in the plugin's own storage (`storage:own`).
 
 It does not send data over the network, and it does not write to the vault except the two actions above.

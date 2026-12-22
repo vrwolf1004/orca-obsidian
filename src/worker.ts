@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { noteUrl } from './obsidian.ts'
+import { noteUrl, obsidianPaths, openCommand, samePath } from './obsidian.ts'
 import { isValidName, noteFileName } from './names.ts'
 import { isInside, toEntries } from './tree.ts'
 
@@ -11,10 +11,7 @@ type ListInput = { root: string; dir?: string }
 type CreateInput = { root: string; dir: string; kind: 'folder' | 'note'; name: string }
 type ReadInput = { root: string; path: string }
 const MAX_NOTE_BYTES = 1024 * 1024
-// Obsidian 기본 설치 위치 (사용자별 설치). 다른 위치에 설치했다면 여기만 고친다.
-// Orca 워커에는 LOCALAPPDATA 가 없을 수 있어서 홈 폴더에서 직접 만든다.
-const OBSIDIAN_EXE = join(homedir(), 'AppData', 'Local', 'Programs', 'Obsidian', 'Obsidian.exe')
-const OBSIDIAN_CONFIG = join(homedir(), 'AppData', 'Roaming', 'obsidian', 'obsidian.json')
+const OBSIDIAN = obsidianPaths(process.platform, homedir())
 
 function invalid(message: string): Error {
   return Object.assign(new Error(message), { code: 'invalid_params' })
@@ -22,9 +19,9 @@ function invalid(message: string): Error {
 
 // Obsidian 이 이 폴더를 볼트로 등록했는지 (Obsidian 설정 파일의 vaults 목록)
 function registeredInObsidian(root: string): boolean {
-  if (!existsSync(OBSIDIAN_CONFIG)) return false
-  const { vaults = {} } = JSON.parse(readFileSync(OBSIDIAN_CONFIG, 'utf8')) as { vaults?: Record<string, { path: string }> }
-  return Object.values(vaults).some((v) => resolve(v.path).toLowerCase() === root.toLowerCase())
+  if (!existsSync(OBSIDIAN.config)) return false
+  const { vaults = {} } = JSON.parse(readFileSync(OBSIDIAN.config, 'utf8')) as { vaults?: Record<string, { path: string }> }
+  return Object.values(vaults).some((v) => samePath(resolve(v.path), root))
 }
 
 export default function activate(orca: {
@@ -92,7 +89,8 @@ export default function activate(orca: {
     const file = resolve(root, input.path)
     if (!isInside(root, file) || !file.toLowerCase().endsWith('.md')) throw invalid('not a note in vault')
     if (!registeredInObsidian(root)) throw Object.assign(new Error('vault not registered in Obsidian'), { code: 'unavailable' })
-    spawn('rundll32.exe', ['url.dll,FileProtocolHandler', noteUrl(root, file)], { detached: true, stdio: 'ignore' }).unref()
+    const [command, args] = openCommand(process.platform, noteUrl(root, file))
+    spawn(command, args, { detached: true, stdio: 'ignore' }).unref()
     return { ok: true }
   })
 
@@ -147,11 +145,29 @@ export default function activate(orca: {
     return { text: readFileSync(file, 'utf8') }
   })
 
-  orca.panels.handle('obsidian.status', () => ({ installed: existsSync(OBSIDIAN_EXE) }))
+  orca.panels.handle('obsidian.status', () => ({ installed: OBSIDIAN.apps.some((app) => existsSync(app)) }))
 
-  // 폴더 선택 창(Windows)을 띄우고 고른 경로를 돌려준다. 취소하면 path 는 null. 스크립트는 고정 문자열이다.
+  // 폴더 선택 창(Windows, macOS)을 띄우고 고른 경로를 돌려준다. 취소하면 path 는 null. 스크립트는 고정 문자열이다.
   // 폴더 선택 창: 창이 뜨면 패널에 picker.opened 를 보내 스피너를 멈추게 하고, 고른 경로를 돌려준다.
   orca.panels.handle('vault.pickFolder', (_input: never, ctx: { panel: { id: string } }) => new Promise((done, fail) => {
+    if (process.platform === 'darwin') {
+      // activate 를 먼저 해야 창이 Orca 뒤로 가지 않는다
+      const mac = spawn('/usr/bin/osascript', ['-e', 'activate', '-e', 'POSIX path of (choose folder)'])
+      let picked = ''
+      let message = ''
+      mac.stdout.setEncoding('utf8').on('data', (chunk: string) => { picked += chunk })
+      mac.stderr.setEncoding('utf8').on('data', (chunk: string) => { message += chunk })
+      mac.on('spawn', () => orca.panels.post('picker.opened', {}, { panel: ctx.panel.id }))
+      mac.on('error', fail)
+      mac.on('close', (code) => {
+        // 끝의 줄바꿈만 뗀다. resolve 는 폴더 경로 끝의 / 를 뗀다
+        if (code === 0) done({ path: resolve(picked.replace(/\n$/, '')) })
+        // -128: 사용자가 취소함
+        else if (message.includes('-128')) done({ path: null })
+        else fail(new Error(message.trim() || 'folder picker failed'))
+      })
+      return
+    }
     // 숨긴 최상위 창을 소유자로 띄워야 폴더 선택 창이 Orca 뒤로 가지 않고 바로 열린다
     // 출력 인코딩을 UTF-8 로 맞춘다: 기본값(CP949)이면 한글 경로가 워커에서 깨진다
     const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $f.ShowInTaskbar = $false; $f.Opacity = 0; $f.Show(); $f.Activate(); $d = New-Object System.Windows.Forms.FolderBrowserDialog; [Console]::Out.WriteLine('OPEN'); [Console]::Out.Flush(); if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }; $f.Close()"
